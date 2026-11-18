@@ -1,8 +1,10 @@
+
 """Echo Server UDP (SOCK_DGRAM).
 
 Jalankan:
   python udp_server.py --host 0.0.0.0 --port 5001
 """
+
 import argparse
 import socket
 
@@ -25,13 +27,19 @@ def main() -> None:
 
     try:
         while True:
-            # Terima datagram dari client
-            data, addr = server.recvfrom(65535)
+            try:
+                # Terima datagram dari client
+                data, addr = server.recvfrom(65535)
 
-            # Echo kembali ke alamat client
-            server.sendto(data, addr)
+                # Echo kembali ke alamat client
+                server.sendto(data, addr)
 
-            total += len(data)
+                total += len(data)
+
+            except ConnectionResetError:
+                # Abaikan ICMP Port Unreachable dari Windows
+                print("[SERVER] Connection reset diterima, server tetap berjalan")
+                continue
 
     except KeyboardInterrupt:
         print("\n[SERVER] dihentikan")

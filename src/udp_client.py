@@ -1,10 +1,12 @@
+
 """Client Echo UDP (SOCK_DGRAM) + pengukuran RTT & throughput.
 
 Jalankan:
-  python udp_client.py --host 127.0.0.1 --port 5001 --count 500 --size 64
+  python udp_client.py --host 172.20.10.2 --port 5001 --count 100 --size 64
 
-Hasil per-pesan disimpan ke CSV (default: rtt_udp_<size>.csv).
+Hasil per-pesan disimpan ke CSV.
 """
+
 import argparse
 import csv
 import socket
@@ -27,6 +29,7 @@ def main() -> None:
 
     if args.count <= 0 or not 7 <= args.size <= 65507:
         parser.error("count harus > 0 dan size harus 7 sampai 65507 byte")
+
     if args.timeout <= 0:
         parser.error("timeout harus > 0")
 
@@ -45,57 +48,60 @@ def main() -> None:
 
     t_start = time.perf_counter()
 
-    for seq in range(args.count):
-        payload = make_payload(seq, args.size)
+    try:
+        for seq in range(args.count):
+            payload = make_payload(seq, args.size)
+            t0 = time.perf_counter()
 
-        # Catat waktu sebelum pengiriman
-        t0 = time.perf_counter()
+            # Kirim datagram ke server
+            client.sendto(payload, server_addr)
 
-        # Kirim datagram ke server
-        client.sendto(payload, server_addr)
+            try:
+                # Terima echo dari server
+                while True:
+                    remaining = args.timeout - (time.perf_counter() - t0)
 
-        try:
-            # Terima echo dari server
-            while True:
-                remaining = args.timeout - (time.perf_counter() - t0)
+                    if remaining <= 0:
+                        raise socket.timeout()
 
-                if remaining <= 0:
-                    raise socket.timeout()
+                    client.settimeout(remaining)
+                    reply, addr = client.recvfrom(65535)
 
-                client.settimeout(remaining)
-                reply, addr = client.recvfrom(65535)
+                    # Abaikan datagram dari alamat lain
+                    if addr != server_addr:
+                        continue
 
-                # Abaikan datagram dari alamat lain
-                if addr != server_addr:
-                    continue
+                    # Abaikan balasan dengan sequence berbeda
+                    if reply[:7] != payload[:7]:
+                        continue
 
-                # Abaikan balasan lama atau berbeda sequence
-                if reply[:7] != payload[:7]:
-                    continue
+                    # Hitung RTT
+                    rtt = time.perf_counter() - t0
+                    rtt_ms = rtt * 1000
+                    rtts.append(rtt_ms)
 
-                # Hitung RTT
-                rtt = time.perf_counter() - t0
-                rtt_ms = rtt * 1000
+                    if reply != payload:
+                        corrupted += 1
+                        status = "CORRUPTED"
+                    else:
+                        status = "OK"
 
-                rtts.append(rtt_ms)
+                    results.append([seq, f"{rtt_ms:.4f}", status])
+                    break
 
-                if reply != payload:
-                    corrupted += 1
-                    status = "CORRUPTED"
-                else:
-                    status = "OK"
+            except socket.timeout:
+                lost += 1
+                results.append([seq, "", "LOST"])
 
-                results.append([seq, f"{rtt_ms:.4f}", status])
-                break
+            except ConnectionResetError:
+                # Tangani ICMP Port Unreachable pada Windows
+                print(f"[CLIENT] Connection reset pada pesan {seq}")
+                lost += 1
+                results.append([seq, "", "LOST"])
 
-        except socket.timeout:
-            # Tidak menerima echo sampai batas timeout
-            lost += 1
-            results.append([seq, "", "LOST"])
-
-    total_time = time.perf_counter() - t_start
-
-    client.close()
+    finally:
+        total_time = time.perf_counter() - t_start
+        client.close()
 
     # Simpan hasil ke CSV
     with open(out_file, "w", newline="") as f:
@@ -103,10 +109,10 @@ def main() -> None:
         writer.writerow(["seq", "rtt_ms", "status"])
         writer.writerows(results)
 
-    # Hitung throughput berdasarkan pesan berhasil diterima
+    # Hitung throughput berdasarkan pesan yang mendapat balasan
     received = args.count - lost
     total_bytes = received * args.size
-    throughput = (total_bytes * 2) / total_time
+    throughput = (total_bytes * 2) / total_time if total_time > 0 else 0
 
     print("=== HASIL UDP ===")
     print(f"Pesan terkirim      : {args.count} x {args.size} byte")
